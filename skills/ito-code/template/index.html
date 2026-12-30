@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>ito code sample scene</title>
+<style>
+  html, body { margin: 0; padding: 0; overflow: hidden; background: #10141c; }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<script>
+"use strict";
+/* ito code sample scene.
+   Determinism contract: the picture for frame n depends only on n and the
+   injected config. No wall clock, no timers, no unseeded randomness.
+   ito.py replaces the placeholder below with the film's config JSON. */
+const CONFIG = /*__ITO_CONFIG__*/ null;
+
+const params = new URLSearchParams(location.search);
+const frame = Math.max(0, parseInt(params.get("frame") || "0", 10) || 0);
+const cfg = CONFIG || {};
+const fps = cfg.fps || 12;
+const width = cfg.width || 960;
+const height = cfg.height || 540;
+const duration = cfg.duration_seconds || 30;
+const totalFrames = Math.round(fps * duration);
+const t = frame / fps;                       // seconds, frame-driven only
+const progress = totalFrames > 1 ? frame / (totalFrames - 1) : 0;
+
+const canvas = document.getElementById("stage");
+canvas.width = width;
+canvas.height = height;
+const ctx = canvas.getContext("2d");
+
+const ink = cfg.ink || "#f2ead8";
+const accent = cfg.accent || "#e8b34b";
+const dim = cfg.dim || "#8b93a7";
+const fontStack = cfg.font_stack ||
+  '"Segoe UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif';
+
+/* Seeded pseudo-random in [0,1): same seed, same value, every run. */
+function seeded(i) {
+  let x = (i + 1) * 2654435761 % 4294967296;
+  x ^= x >> 15; x = (x * 2246822519) % 4294967296; x ^= x >> 13;
+  return (x % 100000) / 100000;
+}
+function clamp01(v) { return Math.min(1, Math.max(0, v)); }
+function ease(v) { v = clamp01(v); return v * v * (3 - 2 * v); }
+function fadeIn(start, span) { return ease((t - start) / span); }
+
+/* Background: deep field with seeded specks, fixed for the whole film. */
+ctx.fillStyle = cfg.background || "#10141c";
+ctx.fillRect(0, 0, width, height);
+for (let i = 0; i < 90; i++) {
+  ctx.globalAlpha = 0.12 + seeded(i) * 0.35;
+  ctx.fillStyle = ink;
+  const r = 0.6 + seeded(i + 500) * 1.6;
+  ctx.beginPath();
+  ctx.arc(seeded(i + 100) * width, seeded(i + 300) * height, r, 0, Math.PI * 2);
+  ctx.fill();
+}
+ctx.globalAlpha = 1;
+
+/* The thread (ito): one woven line that grows with progress. */
+const midY = height * 0.62;
+ctx.strokeStyle = accent;
+ctx.lineWidth = Math.max(2, height * 0.006);
+ctx.lineCap = "round";
+ctx.beginPath();
+const steps = 240;
+for (let s = 0; s <= steps; s++) {
+  const u = s / steps;
+  if (u > progress) break;
+  const x = width * (0.08 + 0.84 * u);
+  const y = midY + Math.sin(u * Math.PI * 6) * height * 0.045 * Math.sin(u * Math.PI);
+  if (s === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+}
+ctx.stroke();
+/* Needle head at the growing end. */
+const headU = progress;
+const headX = width * (0.08 + 0.84 * headU);
+const headY = midY + Math.sin(headU * Math.PI * 6) * height * 0.045 * Math.sin(headU * Math.PI);
+ctx.fillStyle = accent;
+ctx.beginPath();
+ctx.arc(headX, headY, Math.max(3, height * 0.011), 0, Math.PI * 2);
+ctx.fill();
+
+/* Title block: present from the first seconds, holds, then yields. */
+const title = cfg.title || "ito code";
+const subtitle = cfg.subtitle || "";
+const titleAlpha = fadeIn(0.2, 0.8) * (1 - ease((t - duration * 0.82) / 1.2));
+ctx.textAlign = "center";
+ctx.globalAlpha = Math.max(0, titleAlpha);
+ctx.fillStyle = ink;
+ctx.font = "600 " + Math.round(height * 0.115) + "px " + fontStack;
+ctx.fillText(title, width / 2, height * 0.34);
+if (subtitle) {
+  ctx.fillStyle = dim;
+  ctx.font = Math.round(height * 0.042) + "px " + fontStack;
+  ctx.fillText(subtitle, width / 2, height * 0.44);
+}
+ctx.globalAlpha = 1;
+
+/* Beats: one idea per screen segment, from config. Each beat fades in,
+   holds long enough to read, and hands over to the next. */
+const beats = cfg.beats || [];
+if (beats.length) {
+  const seg = duration / beats.length;
+  const idx = Math.min(beats.length - 1, Math.floor(t / seg));
+  const local = t - idx * seg;
+  const alpha = ease(local / 0.6) * (1 - ease((local - (seg - 0.6)) / 0.6));
+  ctx.globalAlpha = Math.max(0, alpha);
+  ctx.fillStyle = ink;
+  ctx.font = "600 " + Math.round(height * 0.062) + "px " + fontStack;
+  ctx.fillText(beats[idx].heading || "", width / 2, height * 0.80);
+  ctx.fillStyle = dim;
+  ctx.font = Math.round(height * 0.036) + "px " + fontStack;
+  ctx.fillText(beats[idx].line || "", width / 2, height * 0.875);
+  ctx.globalAlpha = 1;
+  /* Beat dots. */
+  for (let i = 0; i < beats.length; i++) {
+    ctx.fillStyle = i === idx ? accent : dim;
+    ctx.globalAlpha = i === idx ? 1 : 0.45;
+    ctx.beginPath();
+    ctx.arc(width / 2 + (i - (beats.length - 1) / 2) * height * 0.045,
+            height * 0.945, Math.max(2.5, height * 0.008), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+/* Frame counter, small, bottom-left: makes frame identity auditable. */
+ctx.textAlign = "left";
+ctx.fillStyle = dim;
+ctx.font = Math.round(height * 0.028) + "px " + fontStack;
+ctx.fillText("frame " + frame + " / " + totalFrames, width * 0.03, height * 0.955);
+</script>
+</body>
+</html>
